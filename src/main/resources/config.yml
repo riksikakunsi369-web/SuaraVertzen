@@ -1,0 +1,10 @@
+# Hanya suara pemain ini yang didengarkan
+pemain:
+  - "vertzen_"
+# Kata pemicu (harus kata bahasa Inggris)
+kata: "ascend"
+# Command yang dijalankan console, %player% diganti nama pemain
+command: "vertzenbuff %player%"
+cooldown-detik: 30
+# Folder model di dalam plugins/SuaraVertzen/
+model: "vosk-model-small-en-us-0.15"

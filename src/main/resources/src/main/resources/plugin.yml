@@ -1,8 +1,0 @@
-name: SuaraVertzen
-version: '1.0'
-main: me.vertzen.suara.SuaraVertzen
-api-version: '1.20'
-depend: [voicechat]
-# Diunduh otomatis oleh server saat pertama kali dijalankan
-libraries:
-  - com.alphacephei:vosk:0.3.45

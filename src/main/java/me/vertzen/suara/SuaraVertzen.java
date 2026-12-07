@@ -1,6 +1,8 @@
 package me.vertzen.suara;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import de.maxhenkel.voicechat.api.BukkitVoicechatService;
 import de.maxhenkel.voicechat.api.VoicechatApi;
@@ -17,7 +19,9 @@ import org.vosk.Recognizer;
 
 import java.io.File;
 import java.util.HashMap;
+import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -39,6 +43,9 @@ public class SuaraVertzen extends JavaPlugin implements VoicechatPlugin {
     private String keyword;
     private String command;
     private long cooldownMillis;
+    private double minConfidence;
+    private boolean debug;
+    private List<String> decoys;
 
     private long lastTrigger;
 
@@ -59,6 +66,15 @@ public class SuaraVertzen extends JavaPlugin implements VoicechatPlugin {
         keyword = getConfig().getString("kata", "ascend").toLowerCase();
         command = getConfig().getString("command", "vertzenbuff %player%");
         cooldownMillis = getConfig().getLong("cooldown-detik", 30) * 1000L;
+        minConfidence = getConfig().getDouble("min-confidence", 0.85);
+        debug = getConfig().getBoolean("debug", false);
+        decoys = getConfig().getStringList("pengecoh");
+        if (decoys.isEmpty()) {
+            decoys = Arrays.asList("the", "a", "and", "i", "you", "yes", "no", "okay", "hello", "what",
+                    "come", "here", "go", "stop", "wait", "look", "help", "kill", "run", "fight",
+                    "attack", "nice", "good", "bad", "man", "guys", "bro", "server", "game", "play",
+                    "arcade", "carna", "karma", "arkham", "banana", "tuna", "area", "ascend", "again");
+        }
 
         File folder = new File(getDataFolder(), getConfig().getString("model", "vosk-model-small-en-us-0.15"));
         if (!new File(folder, "am").isDirectory()) {
@@ -158,10 +174,15 @@ public class SuaraVertzen extends JavaPlugin implements VoicechatPlugin {
     private Speaker createSpeaker(String name) throws Exception {
         JsonArray grammar = new JsonArray();
         grammar.add(keyword);
+        // Kata pengecoh: supaya suara lain tidak dipaksa jadi kata pemicu
+        for (String decoy : decoys) {
+            if (!decoy.equalsIgnoreCase(keyword)) grammar.add(decoy.toLowerCase(Locale.ROOT));
+        }
         grammar.add("[unk]");
         Speaker speaker = new Speaker();
         speaker.name = name;
         speaker.recognizer = new Recognizer(model, 48000f, grammar.toString());
+        speaker.recognizer.setWords(true);
         speaker.decoder = api.createDecoder();
         return speaker;
     }
@@ -188,8 +209,29 @@ public class SuaraVertzen extends JavaPlugin implements VoicechatPlugin {
     }
 
     private void check(String name, String json) {
-        String text = JsonParser.parseString(json).getAsJsonObject().get("text").getAsString();
+        JsonObject result = JsonParser.parseString(json).getAsJsonObject();
+        String text = result.has("text") ? result.get("text").getAsString() : "";
+        if (text.isEmpty()) return;
+
+        // Cek tingkat keyakinan tiap kata pemicu, bukan hanya teksnya
+        List<String> tokens = Arrays.asList(keyword.split(" "));
+        double lowest = 1.0;
+        int found = 0;
+        if (result.has("result")) {
+            for (JsonElement element : result.getAsJsonArray("result")) {
+                JsonObject word = element.getAsJsonObject();
+                if (tokens.contains(word.get("word").getAsString())) {
+                    found++;
+                    lowest = Math.min(lowest, word.get("conf").getAsDouble());
+                }
+            }
+        }
+        if (debug) {
+            getLogger().info(name + " terdengar: \"" + text + "\" (keyakinan terendah "
+                    + String.format(Locale.ROOT, "%.2f", lowest) + ")");
+        }
         if (!(" " + text + " ").contains(" " + keyword + " ")) return;
+        if (found < tokens.size() || lowest < minConfidence) return;
 
         long now = System.currentTimeMillis();
         if (now - lastTrigger < cooldownMillis) return;

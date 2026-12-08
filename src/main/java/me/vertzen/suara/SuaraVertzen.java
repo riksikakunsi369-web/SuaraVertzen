@@ -13,6 +13,10 @@ import de.maxhenkel.voicechat.api.events.MicrophonePacketEvent;
 import de.maxhenkel.voicechat.api.opus.OpusDecoder;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerToggleSneakEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.vosk.Model;
 import org.vosk.Recognizer;
@@ -25,12 +29,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 
-public class SuaraVertzen extends JavaPlugin implements VoicechatPlugin {
+public class SuaraVertzen extends JavaPlugin implements VoicechatPlugin, Listener {
 
     // Semua pengenalan suara berjalan di satu thread ini, bukan di thread server
     private ScheduledExecutorService worker;
@@ -46,6 +51,12 @@ public class SuaraVertzen extends JavaPlugin implements VoicechatPlugin {
     private double minConfidence;
     private boolean debug;
     private List<String> decoys;
+    private boolean requireSneak;
+    private long sneakGraceMillis;
+
+    // Status sneak tiap pemain (diisi dari thread server, dibaca dari thread suara)
+    private final Set<String> sneaking = ConcurrentHashMap.newKeySet();
+    private final Map<String, Long> sneakEnded = new ConcurrentHashMap<>();
 
     private long lastTrigger;
 
@@ -68,6 +79,8 @@ public class SuaraVertzen extends JavaPlugin implements VoicechatPlugin {
         cooldownMillis = getConfig().getLong("cooldown-detik", 30) * 1000L;
         minConfidence = getConfig().getDouble("min-confidence", 0.85);
         debug = getConfig().getBoolean("debug", false);
+        requireSneak = getConfig().getBoolean("wajib-sneak", true);
+        sneakGraceMillis = getConfig().getLong("sneak-toleransi-ms", 1500);
         decoys = getConfig().getStringList("pengecoh");
         if (decoys.isEmpty()) {
             decoys = Arrays.asList("the", "a", "and", "i", "you", "yes", "no", "okay", "hello", "what",
@@ -101,6 +114,7 @@ public class SuaraVertzen extends JavaPlugin implements VoicechatPlugin {
         worker = Executors.newSingleThreadScheduledExecutor();
         worker.scheduleAtFixedRate(this::checkSilence, 200, 200, TimeUnit.MILLISECONDS);
         service.registerPlugin(this);
+        getServer().getPluginManager().registerEvents(this, this);
         getLogger().info("Siap mendengarkan " + targets + ", kata pemicu: " + keyword);
     }
 
@@ -121,6 +135,34 @@ public class SuaraVertzen extends JavaPlugin implements VoicechatPlugin {
         }
         speakers.clear();
         if (model != null) model.close();
+    }
+
+    @EventHandler
+    public void onSneak(PlayerToggleSneakEvent event) {
+        String name = event.getPlayer().getName().toLowerCase(Locale.ROOT);
+        if (event.isSneaking()) {
+            sneaking.add(name);
+        } else {
+            sneaking.remove(name);
+            sneakEnded.put(name, System.currentTimeMillis());
+        }
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        String name = event.getPlayer().getName().toLowerCase(Locale.ROOT);
+        sneaking.remove(name);
+        sneakEnded.remove(name);
+    }
+
+    // Sneak dihitung sah kalau sedang sneak, atau baru saja dilepas (ada jeda
+    // beberapa saat sebelum suara selesai diproses)
+    private boolean sneakOk(String name) {
+        if (!requireSneak) return true;
+        String key = name.toLowerCase(Locale.ROOT);
+        if (sneaking.contains(key)) return true;
+        Long ended = sneakEnded.get(key);
+        return ended != null && System.currentTimeMillis() - ended <= sneakGraceMillis;
     }
 
     @Override
@@ -233,6 +275,11 @@ public class SuaraVertzen extends JavaPlugin implements VoicechatPlugin {
         if (!(" " + text + " ").contains(" " + keyword + " ")) return;
         if (found < tokens.size() || lowest < minConfidence) return;
 
+        if (!sneakOk(name)) {
+            if (debug) getLogger().info(name + " bilang kata pemicu tapi tidak sneak, diabaikan.");
+            return;
+        }
+
         long now = System.currentTimeMillis();
         if (now - lastTrigger < cooldownMillis) return;
         lastTrigger = now;
@@ -240,4 +287,4 @@ public class SuaraVertzen extends JavaPlugin implements VoicechatPlugin {
         Bukkit.getScheduler().runTask(this, () ->
                 Bukkit.dispatchCommand(Bukkit.getConsoleSender(), command.replace("%player%", name)));
     }
-}
+                               }
